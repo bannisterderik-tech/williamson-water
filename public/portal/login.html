@@ -22,13 +22,21 @@
       <button data-tab="client" role="tab">Customer</button>
     </div>
 
-    <form id="magic">
+    <form id="signin">
       <label for="email">Email</label>
       <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
-      <button class="btn btn-primary" type="submit" style="width:100%;margin-top:.9rem">Email me a sign-in link</button>
+
+      <label for="password" style="display:block;margin-top:.85rem">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" placeholder="&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;">
+
+      <button class="btn btn-primary" type="submit" style="width:100%;margin-top:.9rem">Sign in</button>
     </form>
 
-    <p class="login-note" id="note">We'll email a one-time link. No password to remember.</p>
+    <p class="login-note" id="note">Staff sign-in. Use your email and password.</p>
+
+    <div style="text-align:center;margin-top:.2rem">
+      <button class="btn btn-ghost btn-sm" id="magic" type="button">Email me a one-time link instead</button>
+    </div>
 
     <div id="demo-box" style="display:none;border-top:1px solid var(--line);margin-top:1.2rem;padding-top:1.2rem">
       <p class="t-sub" style="text-align:center;margin:0 0 .75rem">
@@ -65,40 +73,80 @@ WW.ready.then(function () {
       b.classList.add("active");
       tab = b.dataset.tab;
       document.getElementById("note").textContent = tab === "staff"
-        ? "We'll email a one-time link. No password to remember."
+        ? "Staff sign-in. Use your email and password."
         : "Customers: check your water test results, equipment and invoices.";
     });
   });
 
-  /* Guarded against a double submit. Two /otp posts in the same second both try
-     to create the auth user; one wins and sends the mail, the other trips the
-     users_email_partial_key unique constraint and returns 500
-     "unexpected_failure" — which this page used to surface as a bare database
-     error even though the email had in fact gone out. */
-  var sending = false;
-  document.getElementById("magic").addEventListener("submit", function (e) {
+  /* Where a successful sign-in lands, by tab. Absolute, not derived from
+     location.pathname: this page is also served at /login (vercel.json
+     rewrite), where the old relative calculation produced
+     /loginadmin/index.html. public/ is the site root, so these are right at
+     both /login and /portal/login.html. */
+  function destination() {
+    return location.origin + (tab === "staff" ? "/admin/index.html" : "/portal/index.html");
+  }
+
+  /* One in-flight flag for both buttons. Two sign-in posts in the same second
+     used to race: for a brand-new account one wins and sends the mail while
+     the other trips the users_email_partial_key unique constraint, and GoTrue
+     answers 500 "unexpected_failure" — which this page surfaced as a bare
+     "database error" even though the email had already gone out. */
+  var busy = false;
+  function lock(btn, label) {
+    busy = true;
+    if (btn) { btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = label; }
+  }
+  function unlock(btn) {
+    busy = false;
+    if (btn && btn.dataset.label) { btn.disabled = false; btn.textContent = btn.dataset.label; }
+  }
+
+  /* --- password sign-in (no email involved) --- */
+  document.getElementById("signin").addEventListener("submit", function (e) {
     e.preventDefault();
-    if (sending) return;
+    if (busy) return;
     var email = document.getElementById("email").value.trim();
+    var pw    = document.getElementById("password").value;
     if (!email) return;
+    if (!pw) { WWUI.toast("Enter your password, or use the one-time link below", "err"); return; }
+
     var btn = this.querySelector("button[type=submit]");
-    var label = btn ? btn.textContent : "";
-    sending = true;
-    if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
-    function done() { sending = false; if (btn) { btn.disabled = false; btn.textContent = label; } }
-    /* Absolute, not derived from location.pathname: the login page is also
-       served at /login (vercel.json rewrite), where the old relative
-       calculation produced /loginadmin/index.html. public/ is the site root,
-       so these paths are correct both at /login and at /portal/login.html. */
-    var back = location.origin + (tab === "staff" ? "/admin/index.html" : "/portal/index.html");
-    WW.auth.sendMagicLink(email, back).then(function (r) {
-      if (r && r.demo) { done(); WWUI.toast("Demo mode — use the role buttons below"); return; }
-      if (r && r.error) { done(); WWUI.toast(r.error.message, "err"); return; }
-      WWUI.toast("Check your email for the link");
-      sending = false;
-      if (btn) btn.textContent = "Link sent";
+    lock(btn, "Signing in\u2026");
+    WW.auth.signInWithPassword(email, pw).then(function (r) {
+      if (r && r.demo) { unlock(btn); WWUI.toast("Demo mode \u2014 use the role buttons below"); return; }
+      if (r && r.error) {
+        unlock(btn);
+        /* Supabase says "Invalid login credentials" for a wrong password AND
+           for an account that has no password set at all, which sends people
+           hunting for a typo that isn't there. */
+        WWUI.toast(/invalid login/i.test(r.error.message)
+          ? "Wrong email or password \u2014 if no password has been set for this account, use the one-time link."
+          : r.error.message, "err");
+        return;
+      }
+      if (btn) btn.textContent = "Signed in";
+      location.href = destination();
     }).catch(function (err) {
-      done();
+      unlock(btn);
+      WWUI.toast((err && err.message) || "Could not sign in", "err");
+    });
+  });
+
+  /* --- one-time link (needs SMTP; kept as the fallback) --- */
+  document.getElementById("magic").addEventListener("click", function () {
+    if (busy) return;
+    var email = document.getElementById("email").value.trim();
+    if (!email) { WWUI.toast("Enter your email first", "err"); return; }
+    var btn = this;
+    lock(btn, "Sending\u2026");
+    WW.auth.sendMagicLink(email, destination()).then(function (r) {
+      if (r && r.demo) { unlock(btn); WWUI.toast("Demo mode \u2014 use the role buttons below"); return; }
+      if (r && r.error) { unlock(btn); WWUI.toast(r.error.message, "err"); return; }
+      busy = false;
+      btn.textContent = "Link sent \u2014 check your email";
+    }).catch(function (err) {
+      unlock(btn);
       WWUI.toast((err && err.message) || "Could not send the link", "err");
     });
   });

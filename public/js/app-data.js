@@ -250,7 +250,8 @@
           if (allowed && allowed.indexOf(s.role) === -1) { location.href = loginPath; return null; }
           return s;
         },
-        sendMagicLink: function () { return Promise.resolve({ demo: true }); }
+        sendMagicLink: function () { return Promise.resolve({ demo: true }); },
+        signInWithPassword: function () { return Promise.resolve({ demo: true }); }
       }
     };
   }
@@ -368,6 +369,16 @@
         },
         sendMagicLink: function (email, redirectTo) {
           return sb.auth.signInWithOtp({ email: email, options: { emailRedirectTo: redirectTo } });
+        },
+        /* Password sign-in. Supabase issues a real JWT here, so RLS sees a
+           genuine admin and the panel loads actual data — unlike a password
+           checked in page JS, which would wave you past the login screen and
+           then show an empty CRM because the database still sees an anonymous
+           caller. Nothing secret lives in this file: the password is verified
+           server-side against auth.users, which matters because this repo is
+           public. Sends no email, so it works before SMTP is configured. */
+        signInWithPassword: function (email, password) {
+          return sb.auth.signInWithPassword({ email: email, password: password });
         }
       }
     };
